@@ -1,0 +1,7 @@
+node_modules
+dist
+package-lock.json
+src/generated
+# generated SQL, kept as Prisma wrote it
+prisma/migrations
+.vitest

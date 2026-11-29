@@ -1,0 +1,125 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  FULFILLED
+  CANCELLED
+  EXPIRED
+  REFUNDED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  DONE
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(USER)
+  createdAt    DateTime @default(now())
+  cart         Cart?
+  orders       Order[]
+}
+
+// Money is always an Int in minor units (cents). CHECK constraints live in the migration SQL.
+model Product {
+  id         String      @id @default(uuid())
+  sku        String      @unique
+  name       String
+  priceCents Int
+  currency   String      @default("USD")
+  stock      Int         @default(0)
+  active     Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  cartItems  CartItem[]
+  orderLines OrderLine[]
+}
+
+model Cart {
+  id        String     @id @default(uuid())
+  userId    String     @unique
+  user      User       @relation(fields: [userId], references: [id])
+  items     CartItem[]
+  updatedAt DateTime   @updatedAt
+}
+
+model CartItem {
+  cartId    String
+  productId String
+  qty       Int
+  cart      Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id])
+
+  @@id([cartId, productId])
+}
+
+model Order {
+  id         String      @id @default(uuid())
+  userId     String
+  user       User        @relation(fields: [userId], references: [id])
+  status     OrderStatus @default(PENDING_PAYMENT)
+  totalCents Int
+  currency   String
+  createdAt  DateTime
+  expiresAt  DateTime
+  paymentRef String?     @unique
+  // Bumped on every status change (optimistic concurrency for the state machine).
+  version    Int         @default(0)
+  lines      OrderLine[]
+
+  @@index([userId])
+  @@index([status, expiresAt])
+}
+
+// A snapshot: sku, name and price are copied from the product at checkout time.
+model OrderLine {
+  id             String  @id @default(uuid())
+  orderId        String
+  order          Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String
+  product        Product @relation(fields: [productId], references: [id])
+  skuSnapshot    String
+  nameSnapshot   String
+  unitPriceCents Int
+  qty            Int
+  lineTotalCents Int
+}
+
+model IdempotencyKey {
+  id             String            @id @default(uuid())
+  key            String
+  userId         String
+  requestHash    String
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  responseStatus Int?
+  responseBody   Json?
+  createdAt      DateTime
+  expiresAt      DateTime
+
+  @@unique([key, userId])
+}
+
+model WebhookEvent {
+  id              String    @id @default(uuid())
+  providerEventId String    @unique
+  type            String
+  receivedAt      DateTime
+  processedAt     DateTime?
+}

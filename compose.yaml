@@ -1,0 +1,55 @@
+services:
+  app:
+    build: .
+    ports:
+      - '3001:3001'
+    # Development values only. A real deployment injects secrets from a secret store.
+    environment:
+      # Inside the compose network the database is reachable by service name.
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      JWT_SECRET: dev-only-jwt-secret-at-least-32-characters
+      WEBHOOK_SECRET: whsec_dev_only_secret
+      # The first admin, created at startup if missing.
+      ADMIN_EMAIL: admin@shop.local
+      ADMIN_PASSWORD: dev-admin-password
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # The schema must exist before the app starts.
+      migrate:
+        condition: service_completed_successfully
+
+  # One-off job: applies prisma/migrations to the default (public) schema, then exits.
+  # Uses the "build" stage because the Prisma CLI is a dev dependency.
+  migrate:
+    build:
+      context: .
+      target: build
+    command: ['npx', 'prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      # 5435 on the host: p0 uses 5432, f3 5433 and p1 5434
+      - '5435:5432'
+    volumes:
+      # Postgres 18+ keeps data under /var/lib/postgresql (not .../data)
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U app -d app']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
