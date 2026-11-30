@@ -1,0 +1,80 @@
+# Points production back at an earlier deployment of the project. Started by hand.
+#
+# No database step: migrations only move forward, and the previous release must work with the
+# schema as it is now (that is what check-migrations is for).
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_url:
+        description: >-
+          The deployment to restore, for example https://nestjs-shop-api-abc123.vercel.app
+          (Vercel dashboard, Deployments). On the Hobby plan: the previous production deployment.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# The same group as the deploy job: a rollback and a deployment never overlap.
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Roll back production
+    # The workflow file of another branch would run with the production secrets.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Check the input and the configuration
+        id: check
+        env:
+          DEPLOYMENT_URL: ${{ inputs.deployment_url }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in VERCEL_TOKEN VERCEL_ORG_ID APP_URL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing:$missing. See docs/DEPLOY.md." >&2
+            exit 1
+          fi
+          pattern='^https://[a-z0-9-]+(\.[a-z0-9-]+)*\.vercel\.app/?$'
+          if ! [[ "$DEPLOYMENT_URL" =~ $pattern ]]; then
+            echo "deployment_url must be an https://<name>.vercel.app address." >&2
+            exit 1
+          fi
+          echo "url=${DEPLOYMENT_URL%/}" >> "$GITHUB_OUTPUT"
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@68.0.0
+      # `vercel rollback` without an argument only shows the status of a rollback, so the
+      # deployment is always named.
+      - name: Roll back
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          TARGET_URL: ${{ steps.check.outputs.url }}
+        run: vercel rollback "$TARGET_URL" --scope "$VERCEL_ORG_ID"
+      # The commit of an older deployment is not known here, so any commit is accepted.
+      - name: Smoke test production
+        env:
+          SMOKE_URL: ${{ vars.APP_URL }}
+          EXPECTED_SHA: any
+        run: node scripts/smoke.mjs

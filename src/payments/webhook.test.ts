@@ -56,7 +56,7 @@ describe('POST /webhooks/payments', () => {
     it('400 for a bad signature (wrong secret), and nothing changes', async () => {
       const { orderId, paymentRef } = await pendingOrder();
       const raw = event('evt_badsig', 'payment.succeeded', paymentRef);
-      const res = await send(raw, signPayload(raw, 'whsec_not_the_secret', nowSec()));
+      const res = await send(raw, signPayload(raw, 'dev-only-not-the-secret', nowSec()));
       expect(res.status).toBe(400);
       expect((await orderOf(orderId)).status).toBe('PENDING_PAYMENT');
       expect(await t.prisma.webhookEvent.count({ where: { providerEventId: 'evt_badsig' } })).toBe(

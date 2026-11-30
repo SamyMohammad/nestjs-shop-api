@@ -71,7 +71,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     DATABASE_URL: inject('databaseUrl'),
     DATABASE_SCHEMA: schema,
     JWT_SECRET: 'test-secret-test-secret-test-secret-32',
-    WEBHOOK_SECRET: 'whsec_test_secret_value',
+    WEBHOOK_SECRET: 'dev-only-test-secret-value',
     RECONCILIATION_ENABLED: 'false',
     SCRYPT_N: '1024',
     // Quiet unless a test captures the logs (see src/logging/logging.test.ts).

@@ -10,7 +10,16 @@ export default defineConfig(
   // Plain Node scripts: nothing type checks them, so ESLint has to know the globals.
   {
     files: ['scripts/**/*.mjs'],
-    languageOptions: { globals: { console: 'readonly', process: 'readonly', URL: 'readonly' } },
+    languageOptions: {
+      globals: {
+        AbortSignal: 'readonly',
+        console: 'readonly',
+        fetch: 'readonly',
+        process: 'readonly',
+        setTimeout: 'readonly',
+        URL: 'readonly',
+      },
+    },
   },
   // NOTE: do not enable `consistent-type-imports`. Its autofix turns `import { Foo }` into
   // `import type { Foo }`, which erases injected classes from the DI metadata (runtime-only failure).

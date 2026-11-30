@@ -1,0 +1,30 @@
+# Weekly update pull requests, grouped so that one week brings one pull request per ecosystem.
+version: 2
+updates:
+  # The `uses:` lines of the workflows. A pull request moves the commit and the version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      production:
+        dependency-type: production
+      development:
+        dependency-type: development
+
+  # The FROM lines of the Dockerfile.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ['*']

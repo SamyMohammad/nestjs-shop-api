@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { signPayload, verifySignature } from './webhook-signature';
 
-const secret = 'whsec_unit_test_secret';
+const secret = 'dev-only-unit-test-secret';
 const body = Buffer.from('{"id":"evt_1"}');
 const now = 1_800_000_000;
 const verify = (header: string | undefined, b = body) =>
@@ -18,7 +18,7 @@ describe('webhook signature', () => {
   });
 
   it('rejects another secret', () => {
-    expect(verify(signPayload(body, 'whsec_other_secret_value', now))).toBe('mismatch');
+    expect(verify(signPayload(body, 'dev-only-other-secret-value', now))).toBe('mismatch');
   });
 
   it('rejects timestamps outside the tolerance, in both directions, and accepts the edge', () => {

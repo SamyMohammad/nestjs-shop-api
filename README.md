@@ -1,125 +1,185 @@
-# p2-ecommerce
+# nestjs-shop-api
 
-مشروع P2: API لمتجر إلكتروني بـ NestJS 12 وPrisma 7.10 وPostgres 18. بيغطي: الـ auth، الـ catalog والـ cart، الـ checkout بخصم stock ذري، الـ idempotency، الـ webhooks الموقّعة، الـ reconciliation، وDocker.
+An e-commerce HTTP API on NestJS 12, Prisma 7.10 and Postgres 18: authentication, a product catalog
+and cart, checkout with atomic stock reservation, idempotency keys, signed payment webhooks and an
+order reconciliation job. It ships with structured logs, traces, Prometheus metrics, a CI pipeline
+and a deployment to Vercel.
 
-## التشغيل
+The payment provider is **simulated**: an in-memory fake with Stripe-like behaviour. No real money
+moves, and the fake has limits that matter in production (see [Known limitations](#known-limitations)).
 
-```powershell
-fnm use                 # يقرأ .node-version (26)
+## Run it locally
+
+You need Node 26 (`.node-version`), Docker with Compose, and `curl` for the requests below.
+
+### The whole stack in Docker
+
+```sh
+npm run stack:up        # docker compose up -d --build --wait
+npm run stack:down      # stops everything and deletes the volumes
+```
+
+| Service    | URL                                     | Notes                                          |
+| ---------- | --------------------------------------- | ---------------------------------------------- |
+| API        | http://127.0.0.1:3005                   | `GET /healthz`, `/readyz`, `/version`          |
+| Postgres   | `postgres://app:app@127.0.0.1:5439/app` | throwaway dev database                         |
+| Prometheus | http://127.0.0.1:9090                   | targets, rules, `/alerts`                      |
+| Grafana    | http://127.0.0.1:3006                   | `dev-only-admin` / `dev-only-grafana-password` |
+| Jaeger UI  | http://127.0.0.1:16686                  | traces                                         |
+
+Every port listens on `127.0.0.1` only. The metrics endpoint (port 9464) and the trace receiver
+(OTLP, 4318) are reachable inside the compose network only. All passwords in `compose.yaml` are fake
+values for local use.
+
+A first request flow (the admin is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` at startup):
+
+```sh
+base=http://127.0.0.1:3005
+field() { node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).$1"; }   # reads JSON on stdin
+token=$(curl -s "$base/auth/login" -H 'Content-Type: application/json'   -d '{"email":"admin@shop.local","password":"dev-only-admin-password"}' | field accessToken)
+product=$(curl -s "$base/products" -H 'Content-Type: application/json' -H "Authorization: Bearer $token"   -d '{"sku":"MUG-1","name":"Mug","priceCents":1200,"currency":"USD","stock":10}' | field id)
+curl -s "$base/cart/items" -H 'Content-Type: application/json' -H "Authorization: Bearer $token"   -d "{\"productId\":\"$product\",\"qty\":2}"
+curl -s "$base/orders/checkout" -X POST -H 'Content-Type: application/json'   -H "Authorization: Bearer $token" -H "Idempotency-Key: $(node -p 'crypto.randomUUID()')" -d '{}'
+```
+
+### The API on your machine, the database in Docker
+
+```sh
 npm install
-npm run typecheck       # prisma generate + tsc --noEmit
-npm run lint
+docker compose up -d --wait postgres      # Postgres on 127.0.0.1:5439
+npm run migrate:deploy                    # applies prisma/migrations
+cp .env.example .env
+npm run build
+node --env-file=.env --require ./dist/tracing.js dist/main.js     # or: npm run dev (needs the variables in the environment)
+```
+
+The app reads `process.env` only; Node's `--env-file` is what loads `.env`. Without a
+`DATABASE_URL` or `DIRECT_URL`, the Prisma CLI falls back to the compose database above.
+
+### Checks
+
+```sh
 npx prettier --check .
-npm run build           # prisma generate + nest build
-npm test                # محتاج Docker شغّال
+npm run lint
+npm run typecheck
+npm test                  # starts a Postgres through Testcontainers: Docker must be running
+npm run build
+npm run check-migrations  # destructive SQL in a migration needs "-- contract-approved: <reason>"
+npm run check-drift       # needs a migrated database: prisma/schema.prisma vs the migrations
 ```
 
-مفيش Node type stripping هنا زي p1: NestJS محتاج decorators وـ`emitDecoratorMetadata`، وده Node مش بيشغّله. فعندنا build step: `nest build` (tsc) بيطلّع `dist/` وـ`npm start` بيشغّل `node dist/main.js`. وفي الـ tests بنستخدم Vitest مع `unplugin-swc`، لأن esbuild بتاع Vite بيرمي الـ decorator metadata وبدونه الـ DI مبيشتغلش.
+Each test file gets its own Postgres schema in one shared container, a fake clock and a fake payment
+gateway. Prisma's `migrate deploy` is not used by the tests: `test/helpers.ts` applies the
+migration SQL files itself.
 
-الـ module format هو **CommonJS** (الافتراضي في Nest CLI، وأقل مشاكل مع decorators وVitest). الـ Prisma generator متظبّط بـ `moduleFormat = "cjs"` وبيطلّع الـ client في `src/generated/prisma` (مش في git، `npm run prisma:generate` بيعمله).
+## What the API does
 
-لتشغيل الـ app على جهازك (Postgres على **5435** عشان مفيش تعارض مع p0 وf3 وp1):
+| Area       | Routes                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------------------------- |
+| Auth       | `POST /auth/register`, `POST /auth/login`, `GET /auth/me`                                                      |
+| Catalog    | `GET /products`, `GET /products/:id`; `POST`/`PATCH` for admins                                                |
+| Cart       | `/cart` and `/cart/items`                                                                                      |
+| Orders     | `POST /orders/checkout` (needs `Idempotency-Key`), `GET /orders`, `GET /orders/:id`, `POST /orders/:id/cancel` |
+| Webhooks   | `POST /webhooks/payments`, signed with `Stripe-Signature: t=<unix>,v1=<hmac>`                                  |
+| Operations | `GET /healthz` (liveness), `GET /readyz` (readiness, checks the database), `GET /version`                      |
+| Cron       | `GET /internal/reconcile`, `Authorization: Bearer <CRON_SECRET>`; 404 when `CRON_SECRET` is unset              |
 
-```powershell
-Copy-Item .env.example .env
-docker compose up -d --wait postgres
-npm run migrate:deploy      # prisma migrate deploy على الـ schema الافتراضي (public)
-npm run dev                 # nest start --watch
-```
+Errors are `application/problem+json` (RFC 9457). Money is an integer number of cents.
 
-أو الـ stack كله في Docker (app على **3001**، وبيشغّل `migrate` مرة واحدة قبل الـ app، وبيعمل admin من `ADMIN_EMAIL` وـ`ADMIN_PASSWORD`):
+## Observability
 
-```powershell
-npm run stack:up            # docker compose up -d --build --wait
-$base = 'http://localhost:3001'
-$json = @{ 'Content-Type' = 'application/json' }
-$login = Invoke-RestMethod "$base/auth/login" -Method Post -Headers $json -Body '{"email":"admin@shop.local","password":"dev-admin-password"}'
-$auth = @{ Authorization = "Bearer $($login.accessToken)" }
-$p = Invoke-RestMethod "$base/products" -Method Post -Headers ($json + $auth) -Body '{"sku":"MUG-1","name":"Mug","priceCents":1200,"currency":"USD","stock":10}'
-Invoke-RestMethod "$base/cart/items" -Method Post -Headers ($json + $auth) -Body (@{ productId = $p.id; qty = 2 } | ConvertTo-Json)
-Invoke-RestMethod "$base/orders/checkout" -Method Post -Headers ($json + $auth + @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }) -Body '{}'
-npm run stack:down          # بيمسح الـ volumes كمان
-```
+- **Logs**: JSON on stdout (pino). Every request gets an `x-request-id` (the caller's is kept only
+  if it matches `^[A-Za-z0-9._-]{1,64}$`). Authorization, cookies, the webhook signature and the
+  idempotency key are redacted, request bodies and query strings are not logged, and `/healthz` and
+  `/readyz` are not logged at all. A line written inside a trace carries `trace_id` and `span_id`.
+  `LOG_LEVEL` sets the level.
+- **Traces**: OpenTelemetry starts only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (it is, in
+  compose). HTTP, Express and Prisma spans go to Jaeger. Open http://127.0.0.1:16686 and pick
+  the `nestjs-shop-api` service.
+- **Metrics**: served on `METRICS_PORT` (unset: off), never on the public port. Process metrics,
+  `http_request_duration_seconds{method,route,status_code}` (`route` is the route template, or
+  `unmatched`) and `checkout_total{outcome}`.
+- **Dashboard**: Grafana has a provisioned `nestjs-shop-api` dashboard (rate, errors, p95 by route,
+  checkout outcomes, event loop lag, memory) and the Prometheus and Jaeger data sources.
+- **Alerts** (`observability/prometheus/alerts.yml`): `TargetDown`, `HighErrorRatio`,
+  `HighLatencyP95`. They have unit tests (`alerts.test.yml`). Compose runs no Alertmanager: look at
+  http://127.0.0.1:9090/alerts.
 
-## الـ tests
+On Vercel none of this runs: `METRICS_PORT` and `OTEL_EXPORTER_OTLP_ENDPOINT` stay unset there, so
+Prometheus, Grafana and Jaeger exist only in the local compose stack. Production has the JSON logs
+(Vercel keeps runtime logs for one hour on the Hobby plan).
 
-الـ tests بتشغّل container واحد `postgres:18` لكل run (في `test/global-setup.ts`). كل ملف test بيعمل **schema** خاص بيه: `test/helpers.ts` بيعمل `CREATE SCHEMA`، وبيطبّق ملفات `prisma/migrations/*/migration.sql` بـ `SET search_path`، والـ Prisma client بيشتغل بـ `new PrismaPg(..., { schema })`. اتأكدنا إن الـ SQL المتولّد مفيهوش `"public".` ثابت. `prisma migrate deploy` مش بنستخدمه في الـ tests (بيشتغل على الـ schema بتاع الـ URL بس).
+## Configuration
 
-`createTestApp()` بيبني الـ app بنفس اللي بيعمله `main.ts`: `createNestApplication({ rawBody: true })` وبعدها `configureApp(app)`. الـ config وـ`Clock` بيتبدّلوا بـ `overrideProvider`. مفيش `sleep`: الـ `FakeClock` بنحرّكه بإيدينا (انتهاء الـ JWT مثلا).
+All settings are environment variables, validated once at startup (`src/config/config.ts`).
+`.env.example` lists the common ones.
 
-## NestJS لمطوّر Flutter
+| Variable                                               | Meaning                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `DATABASE_URL`                                         | Required. Runtime connection (a pooled URL on Neon)                       |
+| `DIRECT_URL`                                           | Used by `prisma migrate` before `DATABASE_URL`: a direct connection       |
+| `JWT_SECRET`, `WEBHOOK_SECRET`                         | Required, at least 32 and 16 characters                                   |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD`                        | Create the first admin at startup if both are set                         |
+| `CRON_SECRET`                                          | At least 16 characters. Enables `GET /internal/reconcile`                 |
+| `RECONCILIATION_ENABLED`, `RECONCILIATION_INTERVAL_MS` | The in-process timer (default on, 60000 ms). Off on Vercel                |
+| `ORDER_TTL_SECONDS`                                    | How long an unpaid order holds its stock (default 1800)                   |
+| `PORT`                                                 | Default 3001                                                              |
+| `LOG_LEVEL`, `METRICS_PORT`, `OTEL_*`                  | Observability, see above                                                  |
+| `GIT_SHA`                                              | Reported by `/version`; falls back to `VERCEL_GIT_COMMIT_SHA`, then `dev` |
 
-| في NestJS                      | أقرب حاجة في Flutter                               |
-| ------------------------------ | -------------------------------------------------- |
-| Module (`@Module`)             | feature وله scope للـ DI (providers + controllers) |
-| Provider (`@Injectable`)       | تسجيل في GetIt: `registerSingleton`                |
-| Injection token (`CLOCK`)      | الـ key لما تسجّل interface في GetIt                |
-| Controller                     | الـ screen: بيستقبل الطلب ويرجّع النتيجة            |
-| Guard (`JwtAuthGuard`)         | route guard: بيقرر الطلب يعدّي ولا لأ               |
-| Pipe (`ZodPipe`)               | validation للـ input قبل ما يوصل للـ handler       |
-| Exception filter               | الـ error handler الأخير: يحوّل الخطأ لـ response   |
-| `overrideProvider` في الـ test | تسجيل fake في GetIt قبل الـ test                   |
+## Pipeline
 
-## الملفات
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and by hand:
 
-| ملف                                            | بيعمل إيه                                                                                                                                                 |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/main.ts` و`src/configure-app.ts`          | التشغيل، وكل setup مشترك مع الـ tests (الـ filter وـshutdown hooks)                                                                                       |
-| `src/app.module.ts`                            | بيجمع الـ modules                                                                                                                                         |
-| `src/config/`                                  | الـ env بـ zod مرة واحدة عند البداية، وبيتحقن بالـ token `CONFIG`                                                                                         |
-| `src/common/clock.ts`                          | `CLOCK` وـ`SystemClock`: كل كود بيقرا الوقت بيستخدمه                                                                                                      |
-| `src/common/problem.filter.ts`                 | كل الأخطاء بـ `application/problem+json` (RFC 9457) وـP2002 ← 409                                                                                         |
-| `src/common/zod.pipe.ts`                       | الـ validation: بيرجّع 422 مع `errors: [{ field, message }]` (زي P1)                                                                                       |
-| `src/prisma/prisma.service.ts`                 | PrismaClient بـ adapter-pg، وحجم الـ pool وtimeouts الـ transactions من الـ config                                                                        |
-| `prisma/schema.prisma`                         | الـ domain كله: User وProduct وCart وOrder وIdempotencyKey وWebhookEvent                                                                                  |
-| `prisma/migrations/.../migration.sql`          | الـ SQL المتولّد + CHECK constraints مكتوبة بإيدينا                                                                                                        |
-| `src/auth/`                                    | register وlogin (`scrypt`) وJWT وـ`JwtAuthGuard` وـ`RolesGuard`                                                                                           |
-| `src/catalog/`                                 | المنتجات، وـ`PricingStrategy` (Strategy) بيتختار بـ factory provider                                                                                      |
-| `src/cart/`                                    | السلة والـ totals بالـ cents                                                                                                                              |
-| `src/prisma/unit-of-work.ts`                   | `UnitOfWork.run(fn)`: transaction واحدة، وبيعيد المحاولة (بحد أقصى) لو Prisma رجّع `P2034`                                                                 |
-| `src/orders/order-state.ts`                    | State machine: جدول الـ transitions المسموحة، وغيرها `IllegalTransitionError` (409)                                                                       |
-| `src/orders/order.builder.ts`                  | Builder: بيبني الـ order من الـ cart وبينسخ sku والاسم والسعر (price snapshot)                                                                            |
-| `src/orders/orders.service.ts`                 | `checkout` (خصم stock ذري + order + مسح الـ cart في transaction)، وـ`cancel` وـ`transition` وقراءة الـ orders بفحص الـ owner (BOLA)                       |
-| `src/orders/checkout.facade.ts`                | Facade: الـ controller بينادي method واحدة، وهي بتنسّق الـ idempotency والـ orders                                                                         |
-| `src/orders/orders.controller.ts`              | `POST /orders/checkout` وـ`GET /orders` وـ`GET /orders/:id` وـ`POST /orders/:id/cancel`                                                                   |
-| `src/idempotency/`                             | `Idempotency-Key`: claim بالـ unique index، وـreplay وـ409 وـ422، وانتهاء بالـ Clock                                                                      |
-| `src/payments/payment-gateway.ts`              | الـ port: `createPayment` وـ`getPayment` وـtoken `PAYMENT_GATEWAY`                                                                                        |
-| `src/payments/fake-stripe.adapter.ts`          | adapter في الذاكرة بسلوك شبه Stripe، للـ tests والـ dev (من غير network)                                                                                  |
-| `src/payments/webhook-signature.ts`            | `signPayload` وـ`verifySignature` صافيين: `t=..,v1=..` وـHMAC-SHA256 على `${t}.${rawBody}` وـ`timingSafeEqual` بعد فحص الطول، والـ tolerance من الـ Clock |
-| `src/payments/webhook.controller.ts`           | `POST /webhooks/payments`: بيقرا `req.rawBody`، وغلط الـ signature ← 400                                                                                  |
-| `src/payments/webhook.service.ts`              | event الـ `WebhookEvent` وتغيير حالة الـ order في transaction واحدة، وـduplicate ← 200 من غير تنفيذ تاني                                                  |
-| `src/payments/webhooks.module.ts`              | module منفصل عشان نتفادى circular import مع `OrdersModule`                                                                                                |
-| `src/reconciliation/reconciliation.service.ts` | `reconcile()` ← `{ expired, fixed }`: بيقفل الـ orders المنتهية وبيصلّح الـ webhooks الضايعة                                                               |
-| `src/reconciliation/reconciliation.job.ts`     | `@Interval` بيستدعي `reconcile()` بس، ومقفول في الـ tests بالـ config                                                                                     |
-| `src/auth/admin-seed.ts`                       | أول admin من `ADMIN_EMAIL` وـ`ADMIN_PASSWORD` عند البداية                                                                                                 |
-| `Dockerfile` و`.dockerignore` و`compose.yaml`  | multi-stage image وstack كامل (app + migrate + postgres)                                                                                                  |
-| `test/global-setup.ts` و`test/helpers.ts`      | container واحد، وـschema لكل ملف، وـ`createTestApp`                                                                                                       |
+1. **quality**: `npm ci`, Prettier, ESLint, TypeScript, tests (Testcontainers), build.
+2. **workflow-lint**: actionlint (with shellcheck) over the workflows, `promtool check` and
+   `promtool test` over the alert rules.
+3. **migrations**: a Postgres service container; `check-migrations`; `migrate deploy` on an empty
+   database; `check-drift`.
+4. **image** (needs 1 to 3): builds the Docker image, starts it next to a throwaway database,
+   migrates it and runs `scripts/smoke.mjs` against it (`/version` must equal the commit,
+   `/readyz`, one read-only request), then scans it with Trivy (CRITICAL and HIGH findings that
+   have a fix fail the build).
+5. **publish** (main only; the only job with `packages: write`): pushes the image to GitHub's
+   container registry as `ghcr.io/<owner>/<repo>:sha-<commit>` and `:main`, with provenance and an
+   SBOM.
+6. **deploy** (main only, and only when the repository variable `DEPLOY_ENABLED` is `true`):
+   applies the migrations to the production database, builds with the Vercel CLI, deploys the
+   build **without** the production domain, smoke-tests that deployment, promotes it and smoke-tests
+   the public address again. A deployment that fails its smoke test is never promoted.
 
-## قرارات اتاخدت
+`.github/workflows/rollback.yml` points production back at an earlier deployment (started by hand).
 
-- **الفلوس**: `Int` بالـ cents في كل مكان، وعملة واحدة لكل منتج. السلة بتقبل عملة واحدة بس (غير كده 409)، لأن الـ total محتاج عملة واحدة.
-- **الـ validation**: 422 مع قايمة الحقول (زي P1). الـ JSON المكسور 400 من الـ body parser. الـ pipe بيتحط على كل route بنفسه (`@Body(new ZodPipe(schema))`)، مفيش pipe عام.
-- **الـ CHECK constraints** في الـ migration: `stock >= 0` وـ`qty > 0` وـ`price >= 0`. الـ database هي خط الدفاع الأخير ضد الـ oversell. Prisma بيرجّع كسر الـ CHECK كـ `P2039` ورسالته فيها اسم الـ constraint.
-- **الـ JWT**: `HS256` متثبّت في الـ verify، وبنتحقق من `iss` وـ`aud` وـ`exp`، ووقت التحقق من الـ `Clock` بتاعنا. الـ `alg: none` بيتقفل لأن الـ algorithm بتحدده إنت مش الـ token (RFC 8725).
-- **الباسوردات**: `crypto.scrypt` (N=2^17 وr=8 وp=1 حسب OWASP)، والـ parameters متخزّنة مع الـ hash.
-- **ESLint**: `consistent-type-imports` مقفول عمدا. الـ autofix بتاعه بيحوّل `import { Foo }` لـ `import type`، وده بيمسح الـ class من الـ DI metadata، والغلط بيظهر وقت التشغيل بس.
-- **تنبيه**: الـ `schema` option في الـ adapter بيأثّر على استعلامات Prisma الـ models، مش على الـ raw SQL (`$queryRaw`). أي raw SQL على جدول لازم يتكتب باسم الـ schema.
+Every third-party action is pinned to a commit SHA with its release in a comment, the workflow token
+is read-only except where a job needs more, and nothing from an event is interpolated into a shell
+script. Dependabot opens weekly, grouped pull requests for the actions, the npm packages and the
+Dockerfile.
 
-## الـ checkout والـ idempotency
+Vercel runs its **own build** of the code. The Docker image is built, tested, scanned and stored,
+but Vercel does not run it. Setting up the deployment is described in [docs/DEPLOY.md](docs/DEPLOY.md)
+and operating it in [docs/RUNBOOK.md](docs/RUNBOOK.md). What `migrate` does in awkward cases was
+tried out in [docs/migration-spikes.md](docs/migration-spikes.md).
 
-- **الـ stock**: `updateMany({ where: { id, stock: { gte: qty } }, data: { stock: { decrement: qty } } })` وبعدها بنفحص الـ `count`. لو صفر يبقى حد سبقنا، ونرمي `OutOfStockError` (409) والـ transaction كلها بتتلغي. من غير read ثم write، فمفيش oversell. الـ concurrency test: stock 5 وـ10 checkouts مع بعض ← 5 نجحوا بالظبط.
-- **الـ payment بره الـ transaction**: الـ gateway بيتنادى بعد الـ commit. لو وقع بنلغي الـ order وبنرجّع الـ stock والـ cart ونرد 503.
-- **الـ Idempotency-Key**: بنعمل claim للمفتاح الأول (insert بـ unique على `key + userId`). مفتاح ناقص ← 400، نفس المفتاح ونفس الطلب ← نفس الرد بالظبط (مع `Idempotent-Replayed: true`)، لسه شغال ← 409، نفس المفتاح بطلب مختلف ← 422. نتيجة 4xx بتتخزّن وبتتعاد. نتيجة 5xx بتحرّر المفتاح عشان الـ retry يشتغل. المفاتيح بتنتهي بعد `IDEMPOTENCY_TTL_SECONDS` حسب الـ `Clock`.
-- **`note` في الـ body**: الـ checkout مفيهوش input حقيقي (الـ cart هو الـ input)، فـ`note` اختياري بس عشان يبقى في payload يتعمله fingerprint.
+## Known limitations
 
-## الـ webhooks والـ reconciliation
-
-- **الـ signature**: الـ provider بيبعت `Stripe-Signature: t=<unix>,v1=<hex>`. بنحسب HMAC-SHA256 على `${t}.${rawBody}` بالـ bytes الأصلية. لو الـ body اتعمله parse ورجع اتكتب (مسافات مختلفة) الـ signature بتفشل، عشان كده `rawBody: true` في `main.ts` وفي الـ tests. بنقبل أكتر من `v1` وبنتجاهل أي scheme تاني، والـ tolerance (300 ثانية) بتتحسب من الـ `Clock`.
-- **الـ event**: `payment.succeeded` ← `PAID`، وـ`payment.failed` ← `CANCELLED` مع رجوع الـ stock. الـ event id متخزّن بـ unique، والـ insert بتاعه في نفس الـ transaction مع تغيير الـ order. لو ال insert أولا وبعدها crash كان الـ event هيتعلّم processed من غير ما يتنفذ. الحل العام للمشكلة دي هو الـ outbox في P3.
-- **أحداث غريبة**: order مش موجود، أو transition مش مسموح (دفع جه بعد cancel)، بترجّع 200 وبتتسجّل (`processedAt` فاضي). لو رجّعنا 4xx أو 5xx الـ provider هيعيد نفس الـ event أيام. لاحظ إن دفع جه لـ order اتلغى معناه فلوس اتاخدت، وده محتاج refund (برا نطاق المشروع).
-- **الـ reconciliation**: الـ webhook ممكن يضيع، فـ`reconcile()` بتبص على الـ orders اللي لسه `PENDING_PAYMENT`: لو الـ provider بيقول `succeeded` ← `PAID` (حتى لو الوقت عدّى)، ولو الوقت عدّى ومدفعش ← `EXPIRED` مع رجوع الـ stock. تشغيلها تاني مبيغيّرش حاجة. الـ gateway الحالي ملوش `cancel`، فـ order اتعمله `EXPIRED` ممكن يتدفع بعدها، وده بيظهر كـ event "ignored".
-- **الـ admin الأول**: مفيش endpoint بيعمل admin. لو `ADMIN_EMAIL` وـ`ADMIN_PASSWORD` متظبطين، `AdminSeed` بيعمل المستخدم عند البداية لو مش موجود (ومبيغيّرش مستخدم موجود).
-
-## الـ Docker
-
-الـ `Dockerfile` على مرحلتين: `build` (dev dependencies + `prisma generate` + `nest build`) وـruntime (`node:26-slim` وـ`npm ci --omit=dev` وـ`USER node` وـ`HEALTHCHECK` وـ`CMD` بصيغة exec). الـ Prisma CLI dev dependency، فالـ migrations بتتطبّق من service مستقل `migrate` بيستخدم مرحلة `build` وبيخلص، والـ app `depends_on` عليه بـ `service_completed_successfully` وعلى Postgres بـ `service_healthy`.
+- **The fake payment gateway forgets.** `FakeStripeAdapter` keeps its payments in a `Map` in memory
+  and `getPayment` rejects a reference it did not create itself. `reconcile()` asks the gateway
+  before it looks at the deadline of an order, catches the rejection, logs a warning
+  (`order <id> skipped`) and moves on. So after a restart, or on another instance, an order whose
+  payment was created elsewhere stays `PENDING_PAYMENT` with its stock reserved and **never expires**
+  (a payment webhook or a cancel by the customer still settles it). The batch is the 200 oldest
+  matching orders, so enough of these stuck orders fill every batch and newer orders are no longer
+  reached. On Vercel, where instances come and go, this applies to most orders. A real gateway
+  adapter that can look up any payment would remove it.
+- **Expiry is slow on Vercel.** The Hobby plan runs a cron job once a day, at an unpredictable
+  minute within the hour, without retries, and it may be skipped or run twice. Each run settles at
+  most 200 orders. An unpaid order can therefore hold its stock for about a day, however short
+  `ORDER_TTL_SECONDS` is.
+- **Grafana cannot search traces.** Against Jaeger 2.23.0 the trace search of the Grafana data
+  source returns 404. The data source health check, the list of services and opening a trace by id
+  work; to search, use the Jaeger UI at http://127.0.0.1:16686.
+- **Not verified on a real Vercel project:** how the NestJS 12 app and the raw request body of the
+  webhook behave there, and whether `deploy --prebuilt` applies the `regions` of `vercel.json`
+  (docs/DEPLOY.md tells you to set the region in the project settings as well). The workflows
+  have not run on GitHub yet.
+- The Hobby plan is for personal, non-commercial use only.

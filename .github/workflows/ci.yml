@@ -1,0 +1,368 @@
+# Build, test, scan and (on main) publish and deploy.
+#
+# Every job passes on a fresh public repository with no secrets: the image is published with the
+# built-in GITHUB_TOKEN, and the deploy job is skipped unless the variable DEPLOY_ENABLED is
+# "true". Third-party actions are pinned to a commit; the comment names the release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Jobs get read access to the repository and nothing else. Only `publish` asks for more.
+permissions:
+  contents: read
+
+# A newer push to a pull request makes the older run pointless. A run on main is never cancelled:
+# it may be in the middle of a deployment.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Both tools are pinned to an exact version, because a floating tag can be moved.
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  PROMETHEUS_IMAGE: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+
+jobs:
+  quality:
+    name: Format, lint, types, tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Format
+        run: npx prettier --check .
+      - name: Lint
+        run: npm run lint
+      - name: Types
+        run: npm run typecheck
+      # Testcontainers starts a Postgres through the Docker of the runner.
+      - name: Tests
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  workflow-lint:
+    name: Workflows and alert rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # actionlint also runs shellcheck over the `run:` scripts.
+      - name: actionlint
+        run: docker run --rm --volume "$PWD:/repo:ro" --workdir /repo "$ACTIONLINT_IMAGE" -color
+      - name: promtool
+        run: |
+          set -euo pipefail
+          promtool() {
+            docker run --rm --entrypoint promtool \
+              --volume "$PWD/observability/prometheus:/rules:ro" "$PROMETHEUS_IMAGE" "$@"
+          }
+          promtool check config /rules/prometheus.yml
+          promtool check rules /rules/alerts.yml
+          promtool test rules /rules/alerts.test.yml
+
+  migrations:
+    name: Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: app
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U app -d app"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # A throwaway database that lives as long as this job. prisma.config.ts reads it.
+      DATABASE_URL: postgres://app:app@127.0.0.1:5432/app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: No destructive migration without approval
+        run: npm run check-migrations
+      - name: Apply every migration to an empty database
+        run: npm run migrate:deploy
+      # Exits 2 when prisma/schema.prisma and the migrated database differ.
+      - name: Schema and migrations agree
+        run: npm run check-drift
+
+  image:
+    name: Image, smoke test, vulnerability scan
+    needs: [quality, workflow-lint, migrations]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: nestjs-shop-api:ci
+      NETWORK: smoke
+      DB_CONTAINER: smoke-db
+      APP_CONTAINER: smoke-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          # A pull request from a fork cannot write the cache: that must not fail the build.
+          cache-to: type=gha,mode=max,ignore-error=true
+
+      # The runtime image has no npm and no Prisma CLI, so the database is migrated from here.
+      - run: npm ci
+      - name: Start a throwaway database
+        run: |
+          set -euo pipefail
+          docker network create "$NETWORK"
+          docker run --detach --name "$DB_CONTAINER" --network "$NETWORK" \
+            --env POSTGRES_USER=app --env POSTGRES_PASSWORD=app --env POSTGRES_DB=app \
+            --publish 127.0.0.1:55432:5432 \
+            --health-cmd "pg_isready -h 127.0.0.1 -U app -d app" \
+            --health-interval 2s --health-timeout 3s --health-retries 30 \
+            postgres:18
+          for _ in $(seq 1 60); do
+            state=$(docker inspect --format '{{.State.Health.Status}}' "$DB_CONTAINER")
+            [ "$state" = healthy ] && exit 0
+            sleep 2
+          done
+          echo "The database did not become healthy." >&2
+          exit 1
+      - name: Migrate it
+        env:
+          DATABASE_URL: postgres://app:app@127.0.0.1:55432/app
+        run: npm run migrate:deploy
+      - name: Start the image
+        run: |
+          set -euo pipefail
+          docker run --detach --name "$APP_CONTAINER" --network "$NETWORK" \
+            --publish 127.0.0.1:3001:3001 \
+            --env DATABASE_URL="postgres://app:app@${DB_CONTAINER}:5432/app" \
+            --env JWT_SECRET=dev-only-ci-jwt-secret-at-least-32-characters \
+            --env WEBHOOK_SECRET=dev-only-ci-webhook-secret \
+            "$IMAGE"
+      - name: Smoke test
+        env:
+          SMOKE_URL: http://127.0.0.1:3001
+          # /version must report the commit the image was built from.
+          EXPECTED_SHA: ${{ github.sha }}
+          SMOKE_TIMEOUT_MS: '120000'
+        run: node scripts/smoke.mjs
+      - name: App log
+        if: failure()
+        run: docker logs "$APP_CONTAINER" || true
+      - name: Stop the containers
+        if: always()
+        run: |
+          docker rm --force --volumes "$APP_CONTAINER" "$DB_CONTAINER" || true
+          docker network rm "$NETWORK" || true
+
+      # CRITICAL and HIGH findings that have a fix fail the build. The action installs Trivy
+      # v0.70.0 (the version is set here on purpose, and it is not the compromised v0.69.4).
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          version: v0.70.0
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+
+  # Pushes the image to GitHub's registry. The only job that can write packages, and it never runs
+  # for a pull request.
+  publish:
+    name: Publish the image
+    needs: image
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lowercase image name
+        id: name
+        # A registry name must be lowercase; the repository name may not be.
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.image }}
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=raw,value=main
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+          # Build provenance and a software bill of materials, stored next to the image.
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+
+  # Vercel runs its own build of the code: it does not run the image above, which is the portable
+  # artifact and the gate. Skipped unless the repository variable DEPLOY_ENABLED is "true".
+  # A repository variable, not one of the environment: a job's `if` is evaluated before the job
+  # reaches its environment.
+  deploy:
+    name: Deploy to Vercel
+    needs: [quality, workflow-lint, migrations, image, publish]
+    if: >-
+      github.ref == 'refs/heads/main'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    # Two deployments never run side by side, and a running one is never cancelled.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Check the configuration
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in DIRECT_URL VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID \
+            VERCEL_AUTOMATION_BYPASS_SECRET APP_URL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "Missing:$missing" >&2
+            echo "Secrets belong to the 'production' environment, APP_URL to the repository variables. See docs/DEPLOY.md." >&2
+            exit 1
+          fi
+          case "$APP_URL" in
+            https://*) ;;
+            *) echo "APP_URL must start with https://" >&2; exit 1 ;;
+          esac
+      - run: npm ci
+      # Installed before any secret is in the environment of a step.
+      - name: Install the Vercel CLI
+        run: npm install --global vercel@68.0.0
+      # Expand-only migrations (check-migrations), so the running version keeps working while
+      # this one is applied. DIRECT_URL is the non-pooled connection: migrate needs a session.
+      - name: Migrate the production database
+        env:
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+        run: npm run migrate:deploy
+      - name: Pull the project settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: vercel pull --yes --environment=production
+      # No token here: the build runs the install scripts of the dependencies.
+      - name: Build
+        run: vercel build --prod
+      # Staged: it gets its own URL and no production domain until the smoke test has passed.
+      - name: Deploy, without taking over the domain
+        id: stage
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # The CLI prints the deployment URL to stdout and everything else to stderr.
+          output=$(vercel deploy --prebuilt --prod --skip-domain --env "GIT_SHA=$GIT_SHA")
+          url=$(printf '%s\n' "$output" | grep -oE 'https://[a-z0-9.-]+\.vercel\.app' | tail -n 1 || true)
+          if [ -z "$url" ]; then
+            echo "The CLI printed no *.vercel.app URL." >&2
+            exit 1
+          fi
+          echo "Staged deployment: $url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+      - name: Smoke test the staged deployment
+        env:
+          SMOKE_URL: ${{ steps.stage.outputs.url }}
+          EXPECTED_SHA: ${{ github.sha }}
+          # A deployment URL is protected; this lets the check through.
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node scripts/smoke.mjs
+      # Only reached when the staged deployment passed.
+      - name: Promote to production
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          STAGED_URL: ${{ steps.stage.outputs.url }}
+        run: vercel promote "$STAGED_URL" --scope "$VERCEL_ORG_ID"
+      # The public address: no bypass secret, it must work without one.
+      - name: Smoke test production
+        env:
+          SMOKE_URL: ${{ vars.APP_URL }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: node scripts/smoke.mjs
