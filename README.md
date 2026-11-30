@@ -180,6 +180,6 @@ tried out in [docs/migration-spikes.md](docs/migration-spikes.md).
   work; to search, use the Jaeger UI at http://127.0.0.1:16686.
 - **Not verified on a real Vercel project:** how the NestJS 12 app and the raw request body of the
   webhook behave there, and whether `deploy --prebuilt` applies the `regions` of `vercel.json`
-  (docs/DEPLOY.md tells you to set the region in the project settings as well). The workflows
-  have not run on GitHub yet.
+  (docs/DEPLOY.md tells you to set the region in the project settings as well). CI has run on
+  GitHub up to publishing the image; the deploy job and the rollback workflow have never run.
 - The Hobby plan is for personal, non-commercial use only.
