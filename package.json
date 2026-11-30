@@ -1,9 +1,9 @@
 {
-  "name": "p2-ecommerce",
+  "name": "nestjs-shop-api",
   "version": "0.0.0",
   "private": true,
   "engines": {
-    "node": ">=26"
+    "node": "26.x"
   },
   "scripts": {
     "build": "prisma generate && nest build",
@@ -17,7 +17,9 @@
     "typecheck": "prisma generate && tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "prisma generate && vitest run"
+    "test": "prisma generate && vitest run",
+    "check-migrations": "node scripts/check-migrations.mjs",
+    "check-drift": "prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code"
   },
   "dependencies": {
     "@nestjs/common": "12.6",
@@ -30,12 +32,12 @@
     "@opentelemetry/exporter-trace-otlp-http": "0.301.2",
     "@opentelemetry/instrumentation-express": "0.73.0",
     "@opentelemetry/instrumentation-http": "0.301.2",
-    "@opentelemetry/instrumentation-pg": "0.78.0",
     "@opentelemetry/sdk-node": "0.301.2",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@prisma/instrumentation": "7.10.1",
     "@prometheus-io/client": "0.16.1",
+    "@vercel/functions": "3.12.0",
     "express": "5.3.0",
     "nestjs-pino": "5.3.2",
     "pg": "^8.23.1",

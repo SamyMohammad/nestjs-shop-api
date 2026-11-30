@@ -1,0 +1,14 @@
+# Prometheus of compose.yaml. It scrapes the metrics port, which is reachable inside the compose
+# network only.
+global:
+  # Short, so that a local experiment shows up quickly.
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: nestjs-shop-api
+    static_configs:
+      - targets: ['app:9464']

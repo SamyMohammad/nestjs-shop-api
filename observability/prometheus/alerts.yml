@@ -1,0 +1,43 @@
+# Alert rules. Checked by `promtool check rules` and tested by alerts.test.yml.
+# Compose runs no Alertmanager: firing alerts show on the /alerts page of Prometheus.
+groups:
+  - name: nestjs-shop-api
+    rules:
+      - alert: TargetDown
+        expr: up{job="nestjs-shop-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.instance }} is down'
+          description: 'Prometheus could not scrape {{ $labels.instance }} for 1 minute.'
+
+      - alert: HighErrorRatio
+        # The second condition: with a handful of requests one failure is already a high ratio.
+        expr: |
+          (
+            sum by (job) (rate(http_request_duration_seconds_count{job="nestjs-shop-api", status_code=~"5.."}[5m]))
+              /
+            sum by (job) (rate(http_request_duration_seconds_count{job="nestjs-shop-api"}[5m]))
+          ) > 0.05
+          and
+          sum by (job) (rate(http_request_duration_seconds_count{job="nestjs-shop-api"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'More than 5% of requests fail with a 5xx'
+          description: '{{ $value | humanizePercentage }} of the requests of the last 5 minutes ended in a 5xx.'
+
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (job, le) (rate(http_request_duration_seconds_bucket{job="nestjs-shop-api"}[5m]))
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'p95 request duration is above 1 s'
+          description: 'The 95th percentile over the last 5 minutes is {{ $value | humanizeDuration }}.'

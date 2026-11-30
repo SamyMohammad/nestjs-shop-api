@@ -89,6 +89,24 @@ describe('logging', () => {
   });
 
   describe('secrets', () => {
+    it('redacts the credentials Vercel and its CI send', async () => {
+      const headers = [
+        'x-vercel-protection-bypass',
+        'x-vercel-oidc-token',
+        'x-vercel-proxy-signature',
+        'x-vercel-sc-headers',
+      ];
+      await request(t.http)
+        .get('/test/log')
+        .set(Object.fromEntries(headers.map((name) => [name, `${name}-value`])));
+      const [line] = await logs.find(completion);
+      const { req } = line as { req: { headers: LogLine } };
+      for (const name of headers) {
+        expect(req.headers[name]).toBe('[Redacted]');
+        expect(logs.raw()).not.toContain(`${name}-value`);
+      }
+    });
+
     it('redacts credentials from request and response headers', async () => {
       await request(t.http)
         .get('/test/cookie')

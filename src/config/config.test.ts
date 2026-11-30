@@ -49,7 +49,30 @@ describe('operational config', () => {
     });
   });
 
+  it('knows whether it runs on Vercel, and has no cron secret by default', () => {
+    expect(loadConfig(base)).toMatchObject({ onVercel: false, cronSecret: undefined });
+    expect(loadConfig({ ...base, VERCEL: '', CRON_SECRET: '' })).toMatchObject({
+      onVercel: false,
+      cronSecret: undefined,
+    });
+    const secret = 'dev-only-16chars';
+    expect(loadConfig({ ...base, VERCEL: '1', CRON_SECRET: secret })).toMatchObject({
+      onVercel: true,
+      cronSecret: secret,
+    });
+  });
+
   it.each([
+    ['GIT_SHA', { GIT_SHA: 'from-build', VERCEL_GIT_COMMIT_SHA: 'from-vercel' }, 'from-build'],
+    ['the Vercel commit', { VERCEL_GIT_COMMIT_SHA: 'from-vercel' }, 'from-vercel'],
+    ['it over an empty GIT_SHA', { GIT_SHA: '', VERCEL_GIT_COMMIT_SHA: 'abc' }, 'abc'],
+    ['"dev" when both are empty', { GIT_SHA: '', VERCEL_GIT_COMMIT_SHA: '' }, 'dev'],
+  ])('takes the version from %s', (_name, env, sha) => {
+    expect(loadConfig({ ...base, ...env }).gitSha).toBe(sha);
+  });
+
+  it.each([
+    ['CRON_SECRET', 'fifteen-chars-x'],
     ['LOG_LEVEL', 'loud'],
     ['METRICS_PORT', '70000'],
     ['METRICS_PORT', 'abc'],

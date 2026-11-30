@@ -20,11 +20,14 @@ export class AdminSeed implements OnApplicationBootstrap {
     const { admin, scryptN } = this.config;
     if (!admin) return;
     const email = admin.email.toLowerCase();
-    // upsert with an empty update: safe on every start, and when two instances boot together.
-    await this.prisma.user.upsert({
-      where: { email },
-      update: {},
-      create: { email, passwordHash: await hashPassword(admin.password, scryptN), role: 'ADMIN' },
+    // Almost every start finds the user, and then must not pay for a password hash.
+    if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) return;
+    // Instances that boot together all get here. `skipDuplicates` is ON CONFLICT DO NOTHING, so
+    // the database lets one win. (`upsert` with an empty update reads and then inserts, and the
+    // losers crash on the unique index.)
+    await this.prisma.user.createMany({
+      data: [{ email, passwordHash: await hashPassword(admin.password, scryptN), role: 'ADMIN' }],
+      skipDuplicates: true,
     });
   }
 }

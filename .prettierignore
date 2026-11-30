@@ -5,3 +5,4 @@ src/generated
 # generated SQL, kept as Prisma wrote it
 prisma/migrations
 .vitest
+.vercel

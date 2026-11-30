@@ -100,6 +100,9 @@ model OrderLine {
   unitPriceCents Int
   qty            Int
   lineTotalCents Int
+
+  // Postgres indexes no foreign key by itself, and every order is loaded with its lines.
+  @@index([orderId])
 }
 
 model IdempotencyKey {

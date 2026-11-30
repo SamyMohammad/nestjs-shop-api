@@ -2,7 +2,6 @@ import type { Span } from '@opentelemetry/api';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
-import { PgInstrumentation } from '@opentelemetry/instrumentation-pg';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import { PrismaInstrumentation } from '@prisma/instrumentation';
 import { isHealthPath } from './health-paths';
@@ -42,7 +41,7 @@ export function startTracing(env: Record<string, string | undefined>): boolean {
         requestHook: hideQuery,
       }),
       new ExpressInstrumentation(),
-      new PgInstrumentation(),
+      // Database spans come from Prisma alone: the pg instrumentation reported each query twice.
       new PrismaInstrumentation(),
     ],
   });

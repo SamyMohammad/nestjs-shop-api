@@ -1,5 +1,6 @@
-# Stage 1 "build": dev dependencies, Prisma client generation, TypeScript -> dist/.
-# Node can't run Nest's decorators from .ts files, so unlike P1 this project has a build step.
+# Stage "build": dev dependencies, Prisma client generation, TypeScript -> dist/.
+# Node can't run Nest's decorators from .ts files, so this project has a build step.
+# compose.yaml also uses this stage to run the migrations: the Prisma CLI is a dev dependency.
 FROM node:26-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -10,15 +11,33 @@ COPY src ./src
 # `prisma generate` (client into src/generated) and then `nest build`.
 RUN npm run build
 
-# Stage 2 "runtime": production dependencies and the compiled output only.
-FROM node:26-slim
-ENV NODE_ENV=production
+# Stage "deps": production dependencies only.
+FROM node:26-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# `--omit=optional` too: the Prisma CLI and TypeScript are dev dependencies here *and* optional
+# peers of @prisma/client, and npm keeps such packages (with everything below them) unless both
+# kinds are omitted. The running app needs neither.
+RUN npm ci --omit=dev --omit=optional
+
+# Stage "runtime": Node, the production dependencies and the compiled output.
+FROM node:26-slim
+# Security fixes that Debian has published since the base image was built: the CI scan fails on a
+# vulnerability that has a fix.
+# The app only ever runs `node`. Without npm there is less to scan and less for an intruder to use.
+# (The files stay in the base image's layer, so this does not make the download smaller.)
+RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
+  && rm -rf /var/lib/apt/lists/* \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json ./
+COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 
-# The image ships a non-root `node` user (uid 1000).
+# The image ships a non-root `node` user (uid 1000). The files above stay owned by root, so the
+# app cannot change its own code.
 USER node
 EXPOSE 3001
 

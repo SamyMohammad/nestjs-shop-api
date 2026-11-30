@@ -46,8 +46,14 @@ const envSchema = z.object({
   ),
   // Prometheus metrics are served on their own port. Unset: no metrics server. 0: any free port.
   METRICS_PORT: emptyAsUnset(z.coerce.number().int().min(0).max(65_535).optional()),
-  // The commit the image was built from (see the Dockerfile), reported by GET /version.
-  GIT_SHA: emptyAsUnset(z.string().default('dev')),
+  // The commit being run, reported by GET /version. The Dockerfile and the deploy job set GIT_SHA;
+  // a build that Vercel makes from Git only has Vercel's own variable.
+  GIT_SHA: emptyAsUnset(z.string().optional()),
+  VERCEL_GIT_COMMIT_SHA: emptyAsUnset(z.string().optional()),
+  // Set by Vercel itself (to "1").
+  VERCEL: emptyAsUnset(z.string().optional()),
+  // Vercel Cron sends it as a bearer token to GET /internal/reconcile. Unset: no such endpoint.
+  CRON_SECRET: emptyAsUnset(z.string().min(16).optional()),
   // Optional first admin, created at startup when both are set (there is no endpoint for it).
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(8).max(128).optional(),
@@ -81,7 +87,9 @@ export function loadConfig(env: Record<string, string | undefined>) {
     reconciliationIntervalMs: e.RECONCILIATION_INTERVAL_MS,
     logLevel: e.LOG_LEVEL,
     metricsPort: e.METRICS_PORT,
-    gitSha: e.GIT_SHA,
+    gitSha: e.GIT_SHA ?? e.VERCEL_GIT_COMMIT_SHA ?? 'dev',
+    onVercel: e.VERCEL !== undefined,
+    cronSecret: e.CRON_SECRET,
     admin:
       e.ADMIN_EMAIL && e.ADMIN_PASSWORD
         ? { email: e.ADMIN_EMAIL, password: e.ADMIN_PASSWORD }

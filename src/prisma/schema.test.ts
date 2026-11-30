@@ -40,6 +40,20 @@ describe('schema constraints', () => {
     ).rejects.toThrow(/CartItem_qty_positive/);
   });
 
+  it('has an index for loading the lines of an order (the foreign key alone creates none)', async () => {
+    const client = new Client({ connectionString: inject('databaseUrl') });
+    await client.connect();
+    try {
+      const { rows } = await client.query<{ indexdef: string }>(
+        `SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = $2`,
+        [t.schema, 'OrderLine_orderId_idx'],
+      );
+      expect(rows[0]?.indexdef).toContain('("orderId")');
+    } finally {
+      await client.end();
+    }
+  });
+
   it('a duplicate sku fails with P2002', async () => {
     await t.prisma.product.create({ data: { ...product, sku: 'DUP' } });
     const error = await t.prisma.product

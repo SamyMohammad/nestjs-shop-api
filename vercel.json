@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": { "deploymentEnabled": false },
+  "regions": ["fra1"],
+  "buildCommand": "npm run prisma:generate",
+  "crons": [{ "path": "/internal/reconcile", "schedule": "0 3 * * *" }]
+}

@@ -13,6 +13,11 @@ const REDACTED_HEADERS = [
   'req.headers.referer',
   'req.headers["stripe-signature"]',
   'req.headers["idempotency-key"]',
+  // Added by Vercel, or sent through it by the deploy job's smoke test.
+  'req.headers["x-vercel-protection-bypass"]',
+  'req.headers["x-vercel-oidc-token"]',
+  'req.headers["x-vercel-proxy-signature"]',
+  'req.headers["x-vercel-sc-headers"]',
   'res.headers["set-cookie"]',
 ];
 

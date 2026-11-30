@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: nestjs-shop-api
+    type: file
+    # The dashboard lives in Git: change the file, not the copy in Grafana.
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
