@@ -25,7 +25,7 @@ describe('app smoke', () => {
   });
   afterAll(() => t.close());
 
-  it('GET /healthz is 200 and the database answers', async () => {
+  it('GET /healthz is 200', async () => {
     const res = await request(t.http).get('/healthz');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'ok' });

@@ -22,10 +22,19 @@ COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 3001
 
+# The commit being built, reported by GET /version. A build argument stays visible in the image,
+# which is fine for a commit id and wrong for a secret. Declared late so that a new commit reuses
+# the cached layers above.
+ARG GIT_SHA=dev
+ARG IMAGE_SOURCE=""
+ENV GIT_SHA=$GIT_SHA
+LABEL org.opencontainers.image.source=$IMAGE_SOURCE
+LABEL org.opencontainers.image.revision=$GIT_SHA
+
 # Node has fetch built in, so no curl is needed in the slim image.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 
 # Exec form: node is PID 1 and receives SIGTERM itself (a shell form would swallow it).
 STOPSIGNAL SIGTERM
-CMD ["node", "dist/main.js"]
+CMD ["node", "--require", "./dist/tracing.js", "dist/main.js"]

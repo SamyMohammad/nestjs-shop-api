@@ -74,6 +74,8 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     WEBHOOK_SECRET: 'whsec_test_secret_value',
     RECONCILIATION_ENABLED: 'false',
     SCRYPT_N: '1024',
+    // Quiet unless a test captures the logs (see src/logging/logging.test.ts).
+    LOG_LEVEL: 'silent',
     // Generous: parallel checkouts must never fail on Prisma's pool/transaction defaults (P2028).
     DB_POOL_MAX: '20',
     TX_MAX_WAIT_MS: '30000',
@@ -104,7 +106,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     clock,
     schema,
     close: async () => {
-      await app.close(); // also runs PrismaService.onModuleDestroy
+      await app.close(); // also runs PrismaService.onApplicationShutdown
       await drop();
     },
   };

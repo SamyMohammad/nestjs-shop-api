@@ -1,4 +1,4 @@
-import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
+import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Prisma } from '../generated/prisma/client';
 import { AppError } from './app-error';
@@ -53,14 +53,16 @@ export function toProblem(e: unknown, instance: string): { status: number; body:
 // Every error response goes through here, so every error has the same shape.
 @Catch()
 export class ProblemFilter implements ExceptionFilter {
-  private readonly logger = new Logger(ProblemFilter.name);
-
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
     const req = http.getRequest<Request>();
     const res = http.getResponse<Response>();
     const { status, body } = toProblem(exception, req.originalUrl);
-    if (status >= 500) this.logger.error(exception);
+    // Not logged here: the request logger writes one line when the response is done, and takes
+    // the error from `res.err`, so a 5xx is logged once, together with its request id.
+    if (status >= 500) {
+      res.err = exception instanceof Error ? exception : new Error(String(exception));
+    }
 
     res
       .status(status)

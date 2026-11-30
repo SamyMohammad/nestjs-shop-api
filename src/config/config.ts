@@ -3,6 +3,10 @@ import { z } from 'zod';
 // Injection token: a Symbol, because Config is a type and types do not exist at runtime.
 export const CONFIG = Symbol('CONFIG');
 
+// Compose and CI often define a variable and leave it empty: that means "not set".
+const emptyAsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema);
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().default(3001),
   DATABASE_URL: z.string().min(1),
@@ -33,6 +37,17 @@ const envSchema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  // Upper bound: a longer delay overflows the Node timer, which then fires every millisecond.
+  RECONCILIATION_INTERVAL_MS: emptyAsUnset(
+    z.coerce.number().int().positive().max(2_147_483_647).default(60_000),
+  ),
+  LOG_LEVEL: emptyAsUnset(
+    z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  ),
+  // Prometheus metrics are served on their own port. Unset: no metrics server. 0: any free port.
+  METRICS_PORT: emptyAsUnset(z.coerce.number().int().min(0).max(65_535).optional()),
+  // The commit the image was built from (see the Dockerfile), reported by GET /version.
+  GIT_SHA: emptyAsUnset(z.string().default('dev')),
   // Optional first admin, created at startup when both are set (there is no endpoint for it).
   ADMIN_EMAIL: z.email().optional(),
   ADMIN_PASSWORD: z.string().min(8).max(128).optional(),
@@ -63,6 +78,10 @@ export function loadConfig(env: Record<string, string | undefined>) {
     idempotencyTtlSeconds: e.IDEMPOTENCY_TTL_SECONDS,
     webhook: { secret: e.WEBHOOK_SECRET, toleranceSeconds: e.WEBHOOK_TOLERANCE_SECONDS },
     reconciliationEnabled: e.RECONCILIATION_ENABLED,
+    reconciliationIntervalMs: e.RECONCILIATION_INTERVAL_MS,
+    logLevel: e.LOG_LEVEL,
+    metricsPort: e.METRICS_PORT,
+    gitSha: e.GIT_SHA,
     admin:
       e.ADMIN_EMAIL && e.ADMIN_PASSWORD
         ? { email: e.ADMIN_EMAIL, password: e.ADMIN_PASSWORD }
